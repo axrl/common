@@ -9,56 +9,76 @@ import {FormArray, FormControl, FormGroup} from '@angular/forms';
 import {Observable} from 'rxjs';
 
 /**
- * Вспомогательный alias-тип ключей в объекте Map, содержащем конфигурацию валидаторов контролов.
+ * Примитивы и встроенные объекты, которые должны превращаться
+ * в одиночный FormControl, а не рекурсивно разбираться на FormGroup.
  */
-export type ControlsNames<T> = T extends
-    | null
-    | undefined
-    | number
-    | bigint
-    | boolean
-    | symbol
-    | string
-    ? 'main'
-    : T extends Array<infer U>
-    ? 'main' | 'mainItems' | `mainItems.${PropertyesKeys<U>}`
-    : T extends Observable<unknown> | Function
-    ? never
-    : 'main' | PropertyesKeys<T>;
+type FormControlValue =
+    string | number | bigint | boolean | symbol | null | undefined | Date | File | Blob | RegExp;
+
+/**
+ * Поля объекта, для которых контролы не создаются вообще.
+ */
+type IgnoredFormField = Observable<unknown> | Function;
+
+/**
+ * Вспомогательный тип для фильтрации ключей объекта (исключает Observable и Function).
+ */
+type ValidFormKeys<T> = {
+    [K in keyof T]-?: [NonNullable<T[K]>] extends [never]
+        ? K
+        : [NonNullable<T[K]>] extends [IgnoredFormField]
+          ? never
+          : K;
+}[keyof T];
 
 /**
  * Вспомогательная утилита типа.
- * На вход принимает некий тип T, возвращает только строковые ключи этого типа, значения которых не являются Observable или Function, а также
- * строковые ключи всех вложенных объектов и объектов внутри вложенных массивов разделенных символом "." (точкой), так называемый "dot-like path".
- * Названия ключей также дополнительно модифицируются применимо к специфики использования только для данной библиотеки!
+ * Возвращает строковые пути (dot-like paths) ко всем вложенным контролам,
+ * группам и массивам, исключая игнорируемые поля (Observable, Function)
+ * и не проваливаясь внутрь примитивов / встроенных объектов (Date, File и т.д.).
  */
-export type PropertyesKeys<T> = T extends
-    | undefined
-    | null
-    | number
-    | bigint
-    | boolean
-    | symbol
-    | Observable<unknown>
-    | Function
+export type PropertyesKeys<T> = [NonNullable<T>] extends [never]
     ? never
-    : T extends string
-    ? T
-    : T extends Array<infer U>
-    ? PropertyesKeys<U>
-    : T extends {}
-    ? {
-          [K in keyof T]-?: K extends string
-              ? T[K] extends string | number | bigint | boolean | symbol | undefined | null
-                  ? K
-                  : T[K] extends Observable<unknown> | Function
-                  ? never
-                  : T[K] extends Array<infer U>
-                  ? K | `${K}Items.${PropertyesKeys<U>}` | `${K}Items`
-                  : K | `${K}.${PropertyesKeys<T[K]>}`
-              : never;
-      }[keyof T]
-    : never;
+    : [T] extends [FormControlValue]
+      ? never
+      : [NonNullable<T>] extends [IgnoredFormField]
+        ? never
+        : [NonNullable<T>] extends [Array<infer U>]
+          ? PropertyesKeys<U>
+          : [NonNullable<T>] extends [object]
+            ? {
+                  [K in keyof NonNullable<T>]-?: K extends string
+                      ? [NonNullable<T>[K]] extends [FormControlValue]
+                          ? K
+                          : [NonNullable<NonNullable<T>[K]>] extends [IgnoredFormField]
+                            ? never
+                            : [NonNullable<NonNullable<T>[K]>] extends [Array<infer U>]
+                              ? | K
+                                | `${K}Items`
+                                | (`${PropertyesKeys<U>}` extends never
+                                      ? never
+                                      : `${K}Items.${PropertyesKeys<U>}`)
+                              : | K
+                                | (`${PropertyesKeys<NonNullable<T>[K]>}` extends never
+                                      ? never
+                                      : `${K}.${PropertyesKeys<NonNullable<T>[K]>}`)
+                      : never;
+              }[keyof NonNullable<T>]
+            : never;
+
+export type ControlsNames<T> = [T] extends [never]
+    ? string
+    : unknown extends T
+      ? string
+      : [T] extends [FormControlValue]
+        ? 'main'
+        : [NonNullable<T>] extends [IgnoredFormField]
+          ? never
+          : [NonNullable<T>] extends [Array<infer U>]
+            ? | 'main'
+              | 'mainItems'
+              | (`${PropertyesKeys<U>}` extends never ? never : `mainItems.${PropertyesKeys<U>}`)
+            : 'main' | PropertyesKeys<T>;
 
 /**
  * Упрощенная запись для типа объекта FormGroup, образованного из типа T.
@@ -67,28 +87,22 @@ export type PropertyesKeys<T> = T extends
 export type FormGroupType<T> = ScanFormType<T>;
 
 /**
- * Универсальный тип-утилита.
+ * Универсальный тип-утилита без дистрибутивности.
  * Для любого типа Т выводит правильный тип создаваемой формы, включая любой уровень вложенности.
- * ВАЖНО!
- * Чтобы избежать ошибки переполнения стэка вызовов в рекурсивном процессе создания формы, для любых
- * Observable-значений ( в т.ч., к примеру, Subject  * и EventEmitter) и значений с типом Function (функции либо методы классов)
- * соответствующий элемент формы не создается. ScanFormType это также учитывает.
  */
-export type ScanFormType<T> = T extends AbstractControl
+export type ScanFormType<T> = [T] extends [AbstractControl]
     ? T
-    : T extends `${string}`
-    ? FormControl<`${PropertyesKeys<T>}`>
-    : T extends true | false | boolean
-    ? FormControl<boolean>
-    : T extends symbol | number | bigint | string | undefined | null
-    ? FormControl<T extends undefined ? T | undefined | null : T | null>
-    : T extends Array<infer U>
-    ? FormArray<ScanFormType<U>>
-    : T extends {}
-    ? FormGroup<{
-          [K in keyof T]: ScanFormType<T[K]>;
-      }>
-    : never;
+    : [T] extends [FormControlValue]
+      ? FormControl<T | null>
+      : [NonNullable<T>] extends [IgnoredFormField]
+        ? never
+        : [NonNullable<T>] extends [Array<infer U>]
+          ? FormArray<ScanFormType<U>>
+          : [NonNullable<T>] extends [object]
+            ? FormGroup<{
+                  [K in ValidFormKeys<NonNullable<T>>]: ScanFormType<NonNullable<T>[K]>;
+              }>
+            : never;
 
 export type MakeControlOptions = Omit<FormControlOptions, 'validators' | 'asyncValidators'> & {
     disabled?: boolean;
@@ -97,201 +111,208 @@ export type MakeControlOptions = Omit<FormControlOptions, 'validators' | 'asyncV
 };
 
 /**
-@function makeForm<T>
-  Фабричная функция для создания Angular Reactive Form.
-В отличие от стандартного FormBuilder - а в пакете @angular/forms, при создании формы из сложных объектов,
-сохраняется вложенность контролов - каждый вложенный объект превращается во вложенную FormGroup,
-  обычные свойства объектов становятся FormControl - ами, а массивы - FormArray - ми.
-При этом создаваемая форма имеет более строгую типизацию.
-
-  ВАЖНО!
-   Чтобы избежать ошибки переполнения стэка вызовов в рекурсивном процессе создания формы, для любых;
-Observable - значений(в т.ч., к примеру, Subject * и EventEmitter) соответствующий элемент формы не создается.
- * @param source  источник данных типа T для создания формы.
- * @param keysValidator объект Map с конфигурацией синхронных валидаторов контролов формы.
- * В качестве ключей могут быть указаны следующие значения:
- *  PropertyesKeys<T> - строковые ключи в типе T, включая строковые ключи всех вложенных типов, разделенные "." - точкой.
-    Например имеется такой тип:
-    ```ts
-                    interface User {
-                      firstname: string;
-                      lastname: string;
-                      phone:  {
-                        code: string;
-                        number: string;
-                        }
-                      };
-    ```
-    Для формы, которая будет создана из объекта User в конфигурации валидаторов названия контролов можно будет указать так:
-    `lastname` или`phone`, или`phone.code`.
-
-   'main' - специальное значение, являющееся признаком того, что массив валидаторов необходимо
-    назначить самому объекту формы, а не вложеным контролам.
-
-   'mainItems' - используется только если source является массивом. Специальное значение, являющееся признаком того,
-  что массив валидаторов необходимо назначить для всех элементов массива FormArray.
- * @param asyncKeysValidator объект Map, аналогичный keysValidator, но для асинхронных валидаторов
- * @returns объект типизированной формы - FormGroup, FormArray или FormControl в зависимости от типа значения source.
+ * Фабричная функция для создания Angular Reactive Form с сохранением вложенности и строгой типизацией.
  */
-export function makeForm<T extends unknown>(
+export function makeForm<T>(
     source: T,
     options?: Map<ControlsNames<T>, MakeControlOptions>,
 ): ScanFormType<T> {
-    const isValue = <T extends any>(value: T | null | undefined): value is NonNullable<T> => {
-        return value !== null && value !== undefined;
-    };
+    if (CreationHelper.isAbstractControl(source)) {
+        return source as ScanFormType<T>;
+    }
 
-    const form =
-        isValue(source) && (typeof source === 'object' || typeof source === 'function')
-            ? source instanceof Array
-                ? CreationHelper.makeArray(source, options)
-                : CreationHelper.makeGroup(source, 'main', options)
-            : CreationHelper.makeControl(
-                  <undefined | null | number | bigint | boolean | symbol | string>source,
-                  options,
-              );
+    if (CreationHelper.isIgnoredValue(source)) {
+        return undefined as unknown as ScanFormType<T>;
+    }
 
-    return <ScanFormType<T>>form;
+    if (CreationHelper.isControlPrimitiveOrBuiltin(source)) {
+        return CreationHelper.makeControl(
+            source,
+            options as Map<ControlsNames<typeof source>, MakeControlOptions> | undefined,
+        ) as unknown as ScanFormType<T>;
+    }
+
+    if (Array.isArray(source)) {
+        return CreationHelper.makeArray(
+            source,
+            options as Map<ControlsNames<unknown[]>, MakeControlOptions> | undefined,
+        ) as unknown as ScanFormType<T>;
+    }
+
+    return CreationHelper.makeGroup(
+        source as Record<string, unknown>,
+        'main',
+        options as Map<ControlsNames<Record<string, unknown>>, MakeControlOptions> | undefined,
+    ) as unknown as ScanFormType<T>;
 }
 
+/**
+ * Рекурсивно собирает ошибки со всех невалидных дочерних контролов.
+ */
 export function liftValidationErrors(control: AbstractControl): ValidationErrors | null {
     const allControls =
         control instanceof FormGroup
             ? Object.values(control.controls)
             : control instanceof FormArray
-            ? control.controls
-            : [];
-    const invalidControls = allControls.filter(control => control.status === 'INVALID');
-    const errors: ValidationErrors =
-        invalidControls.length === 0
-            ? {}
-            : invalidControls.reduce(
-                  (accumulator, current) => {
-                      if (current.errors) {
-                          CreationHelper.addValidationErrors(current.errors, accumulator);
-                      }
-                      const innerErrors = liftValidationErrors(current);
-                      if (innerErrors) {
-                          CreationHelper.addValidationErrors(innerErrors, accumulator);
-                      }
-                      return accumulator;
-                  },
-                  <ValidationErrors>{},
-              );
-    return Object.values(errors).length === 0 ? null : errors;
+              ? control.controls
+              : [];
+
+    const invalidControls = allControls.filter(item => item.status === 'INVALID');
+
+    if (invalidControls.length === 0) {
+        return null;
+    }
+
+    const errors = invalidControls.reduce<ValidationErrors>((accumulator, current) => {
+        if (current.errors) {
+            CreationHelper.addValidationErrors(current.errors, accumulator);
+        }
+
+        const innerErrors = liftValidationErrors(current);
+        if (innerErrors) {
+            CreationHelper.addValidationErrors(innerErrors, accumulator);
+        }
+
+        return accumulator;
+    }, {});
+
+    return Object.keys(errors).length === 0 ? null : errors;
 }
 
 class CreationHelper {
-    static makeControl<T extends unknown>(
+    static isAbstractControl(value: unknown): value is AbstractControl {
+        return (
+            value instanceof FormControl || value instanceof FormGroup || value instanceof FormArray
+        );
+    }
+
+    static isIgnoredValue(value: unknown): value is IgnoredFormField {
+        return value instanceof Observable || typeof value === 'function';
+    }
+
+    static isControlPrimitiveOrBuiltin(value: unknown): value is FormControlValue {
+        return (
+            value === null ||
+            value === undefined ||
+            typeof value !== 'object' ||
+            value instanceof Date ||
+            value instanceof File ||
+            value instanceof Blob ||
+            value instanceof RegExp
+        );
+    }
+
+    static makeControl<T>(
         source: T,
         options?: Map<ControlsNames<T>, MakeControlOptions>,
     ): FormControl<T | null> {
-        const controlOptions = CreationHelper.getValidatorsOrNull(
-            <ControlsNames<T>>'main',
+        if (source instanceof FormControl) {
+            return source;
+        }
+
+        const controlOptions = CreationHelper.getOptionsWithoutMutation(
+            'main' as ControlsNames<T>,
             options,
             false,
         );
-        const result =
-            source instanceof FormControl
-                ? source
-                : new FormControl<T | null>(
-                      !!source &&
-                      typeof source == 'string' &&
-                      (source.includes('0001-01-01') || source.includes('1970-01-01'))
-                          ? null
-                          : source,
-                      {
-                          validators: controlOptions?.validators,
-                          asyncValidators: controlOptions?.asyncValidators,
-                          updateOn: controlOptions?.updateOn,
-                          nonNullable: controlOptions?.nonNullable,
-                      },
-                  );
+
+        const normalizedValue =
+            typeof source === 'string' &&
+            (source.includes('0001-01-01') || source.includes('1970-01-01'))
+                ? null
+                : source;
+
+        const result = new FormControl<T | null>(normalizedValue, {
+            validators: controlOptions?.validators,
+            asyncValidators: controlOptions?.asyncValidators,
+            updateOn: controlOptions?.updateOn,
+            nonNullable: controlOptions?.nonNullable,
+        });
+
         if (controlOptions?.disabled) {
-            result.disable();
+            result.disable({emitEvent: false});
         }
+
         return result;
     }
 
-    static makeGroup<T extends {}>(
+    static makeGroup<T extends Record<string, unknown>>(
         source: T | ScanFormType<T>,
         internalKey: ControlsNames<T>,
         options?: Map<ControlsNames<T>, MakeControlOptions>,
     ): ScanFormType<T> {
-        const controlOptions = CreationHelper.getValidatorsOrNull(internalKey, options, true);
-        const result: ScanFormType<T> =
-            source instanceof FormGroup
-                ? source
-                : (<Array<[keyof T & string, T[keyof T]]>>Object.entries(source)).reduce(
-                      (accumulator: ScanFormType<T>, entry) => {
-                          const key = entry[0];
-                          const value = entry[1];
-                          if (!(value instanceof Observable)) {
-                              accumulator.addControl(
-                                  key,
-                                  !!value &&
-                                      (value instanceof FormGroup ||
-                                          value instanceof FormArray ||
-                                          value instanceof FormControl)
-                                      ? <ScanFormType<T[keyof T]>>value
-                                      : makeForm<T[keyof T]>(
-                                            value,
-                                            CreationHelper.makeNewMainMap<T, T[keyof T]>(
-                                                <ControlsNames<T>>key,
-                                                options,
-                                            ),
-                                        ),
-                              );
-                          }
-                          return accumulator;
-                      },
-                      <ScanFormType<T>>new FormGroup(
-                          {},
-                          {
-                              validators: controlOptions?.validators,
-                              asyncValidators: controlOptions?.asyncValidators,
-                              updateOn: controlOptions?.updateOn,
-                          },
-                      ),
-                  );
-        if (controlOptions?.disabled) {
-            result.disable();
+        if (source instanceof FormGroup) {
+            return source as ScanFormType<T>;
         }
-        return result;
+
+        const controlOptions = CreationHelper.getOptionsWithoutMutation(internalKey, options, true);
+
+        const group = new FormGroup<Record<string, AbstractControl>>(
+            {},
+            {
+                validators: controlOptions?.validators,
+                asyncValidators: controlOptions?.asyncValidators,
+                updateOn: controlOptions?.updateOn,
+            },
+        );
+
+        for (const [key, value] of Object.entries(source)) {
+            if (CreationHelper.isIgnoredValue(value)) {
+                continue;
+            }
+
+            if (CreationHelper.isAbstractControl(value)) {
+                group.addControl(key, value);
+                continue;
+            }
+
+            // Внутри makeGroup:
+            const childMap = CreationHelper.makeNewMainMap(key as ControlsNames<T>, options);
+            const childControl = makeForm(value, childMap);
+
+            if (childControl) {
+                group.addControl(key, childControl);
+            }
+        }
+
+        if (controlOptions?.disabled) {
+            group.disable({emitEvent: false});
+        }
+
+        return group as unknown as ScanFormType<T>;
     }
 
     static makeArray<T extends unknown[], E = T extends Array<infer U> ? U : never>(
         source: E[] | FormArray<ScanFormType<E>>,
         options?: Map<ControlsNames<T>, MakeControlOptions>,
     ): FormArray<ScanFormType<E>> {
-        const controlOptions = CreationHelper.getValidatorsOrNull(
-            <ControlsNames<T>>'main',
+        if (source instanceof FormArray) {
+            return source;
+        }
+
+        const controlOptions = CreationHelper.getOptionsWithoutMutation(
+            'main' as ControlsNames<T>,
             options,
             true,
         );
-        const result =
-            source instanceof FormArray
-                ? source
-                : new FormArray(
-                      source.map((item: E) => {
-                          const itemForm = makeForm(
-                              item,
-                              CreationHelper.makeNewMainMap<T, E>(
-                                  <ControlsNames<T>>'mainItems',
-                                  options,
-                              ),
-                          );
-                          return itemForm;
-                      }),
-                      {
-                          validators: controlOptions?.validators,
-                          asyncValidators: controlOptions?.asyncValidators,
-                          updateOn: controlOptions?.updateOn,
-                      },
-                  );
+
+        const itemMap = CreationHelper.makeNewMainMap<T, E>(
+            'mainItems' as ControlsNames<T>,
+            options,
+        );
+
+        const controls = source.map(item => makeForm(item, itemMap));
+
+        const result = new FormArray<ScanFormType<E>>(controls, {
+            validators: controlOptions?.validators,
+            asyncValidators: controlOptions?.asyncValidators,
+            updateOn: controlOptions?.updateOn,
+        });
+
         if (controlOptions?.disabled) {
-            result.disable();
+            result.disable({emitEvent: false});
         }
+
         return result;
     }
 
@@ -299,143 +320,96 @@ class CreationHelper {
         additionErrors: ValidationErrors,
         currentErrors: ValidationErrors,
     ): void {
-        Object.entries(additionErrors).forEach(entry => (currentErrors[entry[0]] = entry[1]));
+        Object.assign(currentErrors, additionErrors);
     }
 
     static liftErrors(control: AbstractControl): ValidationErrors | null {
         if (control instanceof FormControl) {
             return null;
-        } else {
-            const allControls =
-                control instanceof FormGroup
-                    ? Object.values(control.controls)
-                    : control instanceof FormArray
-                    ? control.controls
-                    : [];
-            const invalidControls = allControls.filter(control => control.status === 'INVALID');
-            return invalidControls.length === 0
-                ? null
-                : invalidControls.reduce(
-                      (accumulator, current) => {
-                          if (current.errors) {
-                              CreationHelper.addValidationErrors(current.errors, accumulator);
-                          }
-                          return accumulator;
-                      },
-                      <ValidationErrors>{},
-                  );
         }
+
+        const allControls =
+            control instanceof FormGroup
+                ? Object.values(control.controls)
+                : control instanceof FormArray
+                  ? control.controls
+                  : [];
+
+        const invalidControls = allControls.filter(item => item.status === 'INVALID');
+
+        if (invalidControls.length === 0) {
+            return null;
+        }
+
+        return invalidControls.reduce<ValidationErrors>((accumulator, current) => {
+            if (current.errors) {
+                CreationHelper.addValidationErrors(current.errors, accumulator);
+            }
+            return accumulator;
+        }, {});
     }
 
-    static getValidatorsOrNull<T>(
+    /**
+     * Возвращает копию настроек контрола без мутации исходной Map и её массивов.
+     */
+    static getOptionsWithoutMutation<T>(
         key: ControlsNames<T>,
         options?: Map<ControlsNames<T>, MakeControlOptions>,
         addLift: boolean = false,
-    ): MakeControlOptions | null | undefined {
-        const result = options && options.has(key) ? options.get(key) : null;
-        if (addLift) {
-            if (result && result.validators) {
-                result.validators.push(<ValidatorFn>CreationHelper.liftErrors);
-                return result;
-            } else {
-                if (result) {
-                    result.validators = [CreationHelper.liftErrors];
-                    return result;
-                } else {
-                    return {
-                        validators: [CreationHelper.liftErrors],
-                    };
-                }
-            }
-        } else {
-            return result;
+    ): MakeControlOptions | undefined {
+        const existing = options?.get(key);
+
+        if (!addLift) {
+            return existing ? {...existing} : undefined;
         }
+
+        const baseValidators = existing?.validators ? [...existing.validators] : [];
+        baseValidators.push(CreationHelper.liftErrors);
+
+        return {
+            ...existing,
+            validators: baseValidators,
+        };
     }
 
-    static makeNewMainMap<I, O>(
+    /**
+     * Извлекает из родительской карты опций только те правила, которые относятся
+     * к дочернему узлу `key` (или `mainItems` для элементов массива).
+     */
+    static makeNewMainMap<I, O = unknown>(
         key: ControlsNames<I>,
         oldMap?: Map<ControlsNames<I>, MakeControlOptions>,
     ): Map<ControlsNames<O>, MakeControlOptions> | undefined {
-        if (!oldMap || key === 'main') {
-            return <Map<ControlsNames<O>, MakeControlOptions> | undefined>oldMap;
-        } else {
-            if (!oldMap.has(key) && !oldMap.has(<ControlsNames<I>>`${key}Items`)) {
-                return new Map<ControlsNames<O>, MakeControlOptions>(
-                    Array.from(oldMap.entries())
-                        .filter(item => item[0] !== 'main' && item[0] !== 'mainItems')
-                        .map(([entryKey, entryValue]) => [
-                            <ControlsNames<O>>(
-                                (entryKey.startsWith(`${key}.`)
-                                    ? entryKey.replace(`${key}.`, '')
-                                    : entryKey)
-                            ),
-                            entryValue,
-                        ]),
-                );
-            } else {
-                const filterPredicate = oldMap.has(<ControlsNames<I>>'main')
-                    ? oldMap.has(<ControlsNames<I>>'mainItems')
-                        ? (item: [ControlsNames<I>, MakeControlOptions]): boolean => {
-                              const pre = item[0] !== key + 'Items';
-                              return (
-                                  item[0] !== key &&
-                                  pre &&
-                                  item[0] !== 'main' &&
-                                  item[0] !== 'mainItems'
-                              );
-                          }
-                        : (item: [ControlsNames<I>, MakeControlOptions]): boolean => {
-                              const pre = item[0] !== key + 'Items';
-                              return (
-                                  item[0] !== key && key[0] !== key + 'Items' && item[0] !== 'main'
-                              );
-                          }
-                    : oldMap.has(<ControlsNames<I>>'mainItems')
-                    ? (item: [ControlsNames<I>, MakeControlOptions]): boolean => {
-                          const pre = item[0] !== key + 'Items';
-                          return item[0] !== key && pre && item[0] !== 'mainItems';
-                      }
-                    : (item: [ControlsNames<I>, MakeControlOptions]): boolean => {
-                          const pre = item[0] !== key + 'Items';
-                          return item[0] !== key && pre;
-                      };
-                const newMainValidatorsArray: Array<[ControlsNames<O>, MakeControlOptions]> =
-                    oldMap.has(key)
-                        ? oldMap.has(<ControlsNames<I>>`${key}Items`)
-                            ? [
-                                  [<ControlsNames<O>>'main', oldMap.get(key)!],
-                                  [
-                                      <ControlsNames<O>>'mainItems',
-                                      oldMap.get(<ControlsNames<I>>`${key}Items`)!,
-                                  ],
-                              ]
-                            : [[<ControlsNames<O>>'main', oldMap.get(key)!]]
-                        : oldMap.has(<ControlsNames<I>>`${key}Items`)
-                        ? [
-                              [
-                                  <ControlsNames<O>>'mainItems',
-                                  oldMap.get(<ControlsNames<I>>`${key}Items`)!,
-                              ],
-                          ]
-                        : [];
-                const filtered = Array.from(oldMap.entries()).filter(filterPredicate);
-                const result = new Map<ControlsNames<O>, MakeControlOptions>([
-                    ...newMainValidatorsArray,
-                    ...filtered.map<[ControlsNames<O>, MakeControlOptions]>(
-                        ([entryKey, entryValue]) => [
-                            <ControlsNames<O>>(
-                                (entryKey.startsWith(`${key}.`)
-                                    ? entryKey.replace(`${key}.`, '')
-                                    : entryKey.startsWith(`${key}Items.`)
-                                    ? entryKey.replace(`${key}Items.`, '')
-                                    : entryKey)
-                            ),
-                            entryValue,
-                        ],
-                    ),
-                ]);
-                return result;
+        if (!oldMap || oldMap.size === 0 || key === 'main') {
+            return oldMap as Map<ControlsNames<O>, MakeControlOptions> | undefined;
+        }
+
+        const nextMap = new Map<ControlsNames<O>, MakeControlOptions>();
+        const keyStr = String(key);
+        const keyPrefix = `${keyStr}.`;
+        const itemsKey = `${keyStr}Items`;
+        const itemsPrefix = `${itemsKey}.`;
+
+        for (const [entryKey, entryValue] of oldMap.entries()) {
+            const entryKeyStr = String(entryKey);
+
+            if (entryKeyStr === keyStr) {
+                nextMap.set('main' as ControlsNames<O>, entryValue);
+            } else if (entryKeyStr === itemsKey) {
+                nextMap.set('mainItems' as ControlsNames<O>, entryValue);
+            } else if (entryKeyStr.startsWith(keyPrefix)) {
+                const stripped = entryKeyStr.slice(keyPrefix.length);
+                if (stripped) {
+                    nextMap.set(stripped as ControlsNames<O>, entryValue);
+                }
+            } else if (entryKeyStr.startsWith(itemsPrefix)) {
+                const stripped = entryKeyStr.slice(itemsPrefix.length);
+                if (stripped) {
+                    nextMap.set(`mainItems.${stripped}` as ControlsNames<O>, entryValue);
+                }
             }
         }
+
+        return nextMap.size > 0 ? nextMap : undefined;
     }
 }
