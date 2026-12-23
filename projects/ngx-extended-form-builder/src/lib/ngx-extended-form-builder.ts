@@ -13,23 +13,17 @@ import {Observable} from 'rxjs';
  * в одиночный FormControl, а не рекурсивно разбираться на FormGroup.
  */
 type FormControlValue =
-    string | number | bigint | boolean | symbol | null | undefined | Date | File | Blob | RegExp;
-
-/**
- * Поля объекта, для которых контролы не создаются вообще.
- */
-type IgnoredFormField = Observable<unknown> | Function;
-
-/**
- * Вспомогательный тип для фильтрации ключей объекта (исключает Observable и Function).
- */
-type ValidFormKeys<T> = {
-    [K in keyof T]-?: [NonNullable<T[K]>] extends [never]
-        ? K
-        : [NonNullable<T[K]>] extends [IgnoredFormField]
-          ? never
-          : K;
-}[keyof T];
+    | string
+    | number
+    | bigint
+    | boolean
+    | symbol
+    | null
+    | undefined
+    | Date
+    | File
+    | Blob
+    | RegExp;
 
 /**
  * Вспомогательная утилита типа.
@@ -41,7 +35,7 @@ export type PropertyesKeys<T> = [NonNullable<T>] extends [never]
     ? never
     : [T] extends [FormControlValue]
       ? never
-      : [NonNullable<T>] extends [IgnoredFormField]
+      : [NonNullable<T>] extends [IgnoredValue]
         ? never
         : [NonNullable<T>] extends [Array<infer U>]
           ? PropertyesKeys<U>
@@ -50,18 +44,20 @@ export type PropertyesKeys<T> = [NonNullable<T>] extends [never]
                   [K in keyof NonNullable<T>]-?: K extends string
                       ? [NonNullable<T>[K]] extends [FormControlValue]
                           ? K
-                          : [NonNullable<NonNullable<T>[K]>] extends [IgnoredFormField]
+                          : [NonNullable<NonNullable<T>[K]>] extends [IgnoredValue]
                             ? never
                             : [NonNullable<NonNullable<T>[K]>] extends [Array<infer U>]
-                              ? | K
-                                | `${K}Items`
-                                | (`${PropertyesKeys<U>}` extends never
-                                      ? never
-                                      : `${K}Items.${PropertyesKeys<U>}`)
-                              : | K
-                                | (`${PropertyesKeys<NonNullable<T>[K]>}` extends never
-                                      ? never
-                                      : `${K}.${PropertyesKeys<NonNullable<T>[K]>}`)
+                              ?
+                                    | K
+                                    | `${K}Items`
+                                    | (`${PropertyesKeys<U>}` extends never
+                                          ? never
+                                          : `${K}Items.${PropertyesKeys<U>}`)
+                              :
+                                    | K
+                                    | (`${PropertyesKeys<NonNullable<T>[K]>}` extends never
+                                          ? never
+                                          : `${K}.${PropertyesKeys<NonNullable<T>[K]>}`)
                       : never;
               }[keyof NonNullable<T>]
             : never;
@@ -72,12 +68,15 @@ export type ControlsNames<T> = [T] extends [never]
       ? string
       : [T] extends [FormControlValue]
         ? 'main'
-        : [NonNullable<T>] extends [IgnoredFormField]
+        : [NonNullable<T>] extends [IgnoredValue]
           ? never
           : [NonNullable<T>] extends [Array<infer U>]
-            ? | 'main'
-              | 'mainItems'
-              | (`${PropertyesKeys<U>}` extends never ? never : `mainItems.${PropertyesKeys<U>}`)
+            ?
+                  | 'main'
+                  | 'mainItems'
+                  | (`${PropertyesKeys<U>}` extends never
+                        ? never
+                        : `mainItems.${PropertyesKeys<U>}`)
             : 'main' | PropertyesKeys<T>;
 
 /**
@@ -90,19 +89,32 @@ export type FormGroupType<T> = ScanFormType<T>;
  * Универсальный тип-утилита без дистрибутивности.
  * Для любого типа Т выводит правильный тип создаваемой формы, включая любой уровень вложенности.
  */
-export type ScanFormType<T> = [T] extends [AbstractControl]
-    ? T
-    : [T] extends [FormControlValue]
-      ? FormControl<T | null>
-      : [NonNullable<T>] extends [IgnoredFormField]
-        ? never
-        : [NonNullable<T>] extends [Array<infer U>]
-          ? FormArray<ScanFormType<U>>
-          : [NonNullable<T>] extends [object]
-            ? FormGroup<{
-                  [K in ValidFormKeys<NonNullable<T>>]: ScanFormType<NonNullable<T>[K]>;
-              }>
+type IgnoredValue = Observable<unknown> | ((...args: unknown[]) => unknown);
+
+export type ScanFormControls<T> = {
+    -readonly [K in keyof T]: ScanNonAbstractControlsType<T[K]>;
+};
+
+type ScanNonAbstractControlsType<T> = [T] extends [Array<infer U>]
+    ? FormArray<ScanFormType<U>>
+    : [T] extends [IgnoredValue]
+      ? never
+      : [T] extends [Date | File | Blob | RegExp]
+        ? FormControl<T | null>
+        : [T] extends [object]
+          ? FormGroup<ScanFormControls<T>>
+          : [T] extends [boolean | string | number | symbol | bigint | null | undefined]
+            ? FormControl<T | null>
             : never;
+
+export type ScanFormType<T> =
+    T extends FormArray<infer U>
+        ? FormArray<U>
+        : T extends FormGroup<ScanFormControls<infer U>>
+          ? FormGroup<ScanFormControls<U>>
+          : T extends FormControl<infer U>
+            ? FormControl<U>
+            : ScanNonAbstractControlsType<T>;
 
 export type MakeControlOptions = Omit<FormControlOptions, 'validators' | 'asyncValidators'> & {
     disabled?: boolean;
@@ -186,7 +198,7 @@ class CreationHelper {
         );
     }
 
-    static isIgnoredValue(value: unknown): value is IgnoredFormField {
+    static isIgnoredValue(value: unknown): value is IgnoredValue {
         return value instanceof Observable || typeof value === 'function';
     }
 
